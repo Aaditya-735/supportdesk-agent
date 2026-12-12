@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SupportDesk Agent</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f23; --muted:#6b7280; --me:#2563eb; --line:#e5e7eb; --tool:#f1f5f9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#181b21; --text:#e8eaed; --muted:#9aa1ad; --me:#3b82f6; --line:#2a2f38; --tool:#1f242c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 720px; margin: 0 auto; height: 100vh; display:flex; flex-direction:column; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.sub { margin:0 0 12px; color:var(--muted); font-size: 13px; }
+  #log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:4px 0; }
+  .msg { max-width: 85%; padding: 10px 12px; border-radius: 12px; background:var(--card); border:1px solid var(--line); white-space:pre-wrap; }
+  .me { align-self:flex-end; background:var(--me); color:#fff; border-color:var(--me); }
+  .tool { align-self:flex-start; background:var(--tool); font: 12px ui-monospace, monospace; color:var(--muted); max-width:95%; }
+  form { display:flex; gap:8px; margin-top:12px; }
+  input { flex:1; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:15px; }
+  button { padding:0 18px; border:0; border-radius:10px; background:var(--me); color:#fff; font-size:15px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+</style>
+</head>
+<body>
+<main>
+  <h1>SupportDesk Agent</h1>
+  <p class="sub">Try: "Where is order ORD-1001? My email is aaditya@example.com" or "Book me a slot tomorrow".</p>
+  <div id="log"></div>
+  <form id="form">
+    <input id="input" placeholder="Type a message" autocomplete="off" maxlength="2000" required>
+    <button id="send">Send</button>
+  </form>
+</main>
+<script>
+  // One id per browser tab, so conversations are never shared between visitors.
+  const sid = (() => {
+    let id = sessionStorage.getItem("sid");
+    if (!id) { id = crypto.randomUUID(); sessionStorage.setItem("sid", id); }
+    return id;
+  })();
+  const log = document.getElementById("log");
+  const form = document.getElementById("form");
+  const input = document.getElementById("input");
+  const send = document.getElementById("send");
+
+  // textContent (never innerHTML) so model output cannot inject HTML.
+  function add(text, cls) {
+    const el = document.createElement("div");
+    el.className = "msg " + cls;
+    el.textContent = text;
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const message = input.value.trim();
+    if (!message) return;
+    add(message, "me");
+    input.value = "";
+    send.disabled = true;
+    try {
+      const res = await fetch("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sid, message })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Request failed");
+      data.tool_calls.forEach(t =>
+        add(`tool: ${t.name}(${JSON.stringify(t.args)})\n-> ${JSON.stringify(t.result)}`, "tool"));
+      add(data.reply, "bot");
+    } catch (err) {
+      add("Error: " + err.message, "tool");
+    } finally {
+      send.disabled = false;
+      input.focus();
+    }
+  });
+</script>
+</body>
+</html>
