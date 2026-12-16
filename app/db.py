@@ -28,6 +28,16 @@ CREATE TABLE IF NOT EXISTS appointments (
     created_at    TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pending_bookings (
+    token           TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL,
+    customer_name   TEXT NOT NULL,
+    date            TEXT NOT NULL,
+    time            TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    expires_at      TEXT NOT NULL,
+    used            INTEGER NOT NULL DEFAULT 0);
+
 -- The database itself refuses a second *active* booking for the same slot.
 -- Checking "is it free?" in Python and then inserting is a race condition:
 -- two requests can both see "free". A unique index closes that gap.

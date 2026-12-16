@@ -18,6 +18,14 @@
   .msg { max-width: 85%; padding: 10px 12px; border-radius: 12px; background:var(--card); border:1px solid var(--line); white-space:pre-wrap; }
   .me { align-self:flex-end; background:var(--me); color:#fff; border-color:var(--me); }
   .tool { align-self:flex-start; background:var(--tool); font: 12px ui-monospace, monospace; color:var(--muted); max-width:95%; }
+  .confirm { align-self:flex-start; max-width:85%; padding:12px; border-radius:12px; border:1px solid var(--me); background:var(--card); }
+  .confirm h2 { font-size:14px; margin:0 0 6px; }
+  .confirm dl { margin:0 0 10px; display:grid; grid-template-columns:auto 1fr; gap:2px 10px; font-size:14px; }
+  .confirm dt { color:var(--muted); }
+  .confirm dd { margin:0; }
+  .confirm .actions { display:flex; gap:8px; }
+  .confirm .secondary { background:transparent; color:var(--text); border:1px solid var(--line); }
+  .confirm button { padding:8px 14px; }
   form { display:flex; gap:8px; margin-top:12px; }
   input { flex:1; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:15px; }
   button { padding:0 18px; border:0; border-radius:10px; background:var(--me); color:#fff; font-size:15px; cursor:pointer; }
@@ -55,12 +63,8 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const message = input.value.trim();
-    if (!message) return;
+  async function sendMessage(message) {
     add(message, "me");
-    input.value = "";
     send.disabled = true;
     try {
       const res = await fetch("/chat", {
@@ -73,12 +77,76 @@
       data.tool_calls.forEach(t =>
         add(`tool: ${t.name}(${JSON.stringify(t.args)})\n-> ${JSON.stringify(t.result)}`, "tool"));
       add(data.reply, "bot");
+      if (data.pending) showConfirmCard(data.pending);
     } catch (err) {
       add("Error: " + err.message, "tool");
     } finally {
       send.disabled = false;
       input.focus();
     }
+  }
+
+  // The booking only happens when the customer clicks Confirm. That click calls
+  // /confirm directly. The AI model is never involved in this step.
+  function showConfirmCard(pending) {
+    const card = document.createElement("div");
+    card.className = "confirm";
+
+    const title = document.createElement("h2");
+    title.textContent = "Please confirm your appointment";
+    card.appendChild(title);
+
+    const dl = document.createElement("dl");
+    const s = pending.summary;
+    [["Name", s.customer_name], ["Date", s.date], ["Time", s.time], ["Reason", s.reason]].forEach(([k, v]) => {
+      const dt = document.createElement("dt"); dt.textContent = k;
+      const dd = document.createElement("dd"); dd.textContent = v;
+      dl.append(dt, dd);
+    });
+    card.appendChild(dl);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const yes = document.createElement("button");
+    yes.type = "button"; yes.textContent = "Confirm";
+    const no = document.createElement("button");
+    no.type = "button"; no.textContent = "Cancel"; no.className = "secondary";
+    actions.append(yes, no);
+    card.appendChild(actions);
+
+    yes.addEventListener("click", async () => {
+      yes.disabled = no.disabled = true;
+      try {
+        const res = await fetch("/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sid, token: pending.token })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Request failed");
+        card.remove();
+        add(data.message, "bot");
+      } catch (err) {
+        add("Error: " + err.message, "tool");
+        yes.disabled = no.disabled = false;
+      }
+    });
+
+    no.addEventListener("click", () => {
+      card.remove();
+      sendMessage("Never mind, please don't book that.");
+    });
+
+    log.appendChild(card);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const message = input.value.trim();
+    if (!message) return;
+    input.value = "";
+    sendMessage(message);
   });
 </script>
 </body>

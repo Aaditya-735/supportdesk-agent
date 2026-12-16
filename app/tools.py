@@ -11,20 +11,27 @@ Design rules (worth explaining in an interview):
    a cancellation needs the matching name.
 """
 
+import secrets
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.core_logger import logger
 from app.db import Database
 
+PENDING_TTL_MINUTES = 10
 SLOTS = ["10:00", "11:00", "12:00", "14:00", "15:00", "16:00"]
 
 
 def today() -> date:
     """Wrapped in a function so tests can freeze the date."""
     return date.today()
+
+
+def utcnow() -> datetime:
+    """Wrapped in a function so tests can move the clock forward."""
+    return datetime.now(timezone.utc)
 
 
 # ---------- argument models (the contract for each tool) ----------
@@ -115,8 +122,8 @@ TOOL_DECLARATIONS = [
         },
     },
     {
-        "name": "book_appointment",
-        "description": "Book an appointment. Only call after the customer has confirmed the details.",
+        "name": "request_booking",
+        "description": "Propose an appointment for the customer to approve. This does NOT book anything: the customer must press a Confirm button. Call it once you have the name, date, time and reason.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -151,12 +158,12 @@ class Tools:
         self._registry = {
             "get_order_status": (OrderStatusArgs, self.get_order_status),
             "check_availability": (AvailabilityArgs, self.check_availability),
-            "book_appointment": (BookArgs, self.book_appointment),
+            "request_booking": (BookArgs, self.request_booking),
             "cancel_appointment": (CancelArgs, self.cancel_appointment),
         }
 
     # -- dispatcher: the single door between the model and our code --
-    def execute(self, name: str, args: dict) -> dict:
+    def execute(self, name: str, args: dict, session_id: str | None = None) -> dict:
         entry = self._registry.get(name)
         if entry is None:
             return {"ok": False, "error": "unknown_tool", "message": f"No tool named {name}."}
@@ -173,6 +180,8 @@ class Tools:
             return {"ok": False, "error": "invalid_arguments", "details": ["arguments must be an object"]}
 
         try:
+            if name == "request_booking":
+                return handler(parsed, session_id)
             return handler(parsed)
         except Exception:
             logger.exception("Tool %s crashed", name)
@@ -215,24 +224,62 @@ class Tools:
             return problem
         return {"ok": True, "date": a.date, "free_slots": self._free_slots(a.date)}
 
-    def book_appointment(self, a: BookArgs) -> dict:
+    def request_booking(self, a: BookArgs, session_id: str | None) -> dict:
+        """Step 1: record a *proposed* booking. Nothing is booked yet."""
+        if not session_id:
+            return {"ok": False, "error": "no_session", "message": "Cannot start a booking without a session."}
         problem = self._date_problem(a.date)
         if problem:
             return problem
+        if a.time not in self._free_slots(a.date):
+            return {"ok": False, "error": "slot_taken", "message": "That slot is already booked.",
+                    "free_slots": self._free_slots(a.date)}
+
+        token = secrets.token_hex(4)  # 8 hex characters, unpredictable
+        expires = utcnow() + timedelta(minutes=PENDING_TTL_MINUTES)
+        with self.db.connection() as conn:
+            conn.execute(
+                "INSERT INTO pending_bookings (token, session_id, customer_name, date, time, reason, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (token, session_id, a.customer_name.strip(), a.date, a.time, a.reason.strip(), expires.isoformat()),
+            )
+        return {
+            "ok": True,
+            "pending": True,
+            "token": token,
+            "summary": {"customer_name": a.customer_name.strip(), "date": a.date,
+                        "time": a.time, "reason": a.reason.strip()},
+            "expires_in_minutes": PENDING_TTL_MINUTES,
+            "message": "NOT booked yet. The customer must press the Confirm button to finish.",
+        }
+
+    def confirm_booking(self, session_id: str, token: str) -> dict:
+        """Step 2: commit a pending booking. Not a model tool: only the /confirm
+        endpoint, triggered by the customer's button, calls this."""
         try:
             with self.db.connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM pending_bookings WHERE token = ? AND session_id = ?",
+                    (token, session_id),
+                ).fetchone()
+                if row is None:
+                    return {"ok": False, "error": "not_found", "message": "No pending booking found."}
+                if row["used"]:
+                    return {"ok": False, "error": "already_confirmed", "message": "This booking was already confirmed."}
+                if datetime.fromisoformat(row["expires_at"]) < utcnow():
+                    return {"ok": False, "error": "expired", "message": "This request expired. Please ask for the booking again."}
+
                 cur = conn.execute(
-                    "INSERT INTO appointments (customer_name, date, time, reason, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (a.customer_name.strip(), a.date, a.time, a.reason.strip(), self.db.now()),
+                    "INSERT INTO appointments (customer_name, date, time, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (row["customer_name"], row["date"], row["time"], row["reason"], self.db.now()),
                 )
+                conn.execute("UPDATE pending_bookings SET used = 1 WHERE token = ?", (token,))
                 appointment_id = cur.lastrowid
         except sqlite3.IntegrityError:
             return {"ok": False, "error": "slot_taken",
-                    "message": "That slot was just taken.",
-                    "free_slots": self._free_slots(a.date)}
-        return {"ok": True, "appointment_id": appointment_id, "customer_name": a.customer_name.strip(),
-                "date": a.date, "time": a.time, "reason": a.reason.strip()}
+                    "message": "Sorry, someone else booked that slot first. Please choose another time."}
+        return {"ok": True, "appointment_id": appointment_id, "customer_name": row["customer_name"],
+                "date": row["date"], "time": row["time"], "reason": row["reason"]}
 
     def cancel_appointment(self, a: CancelArgs) -> dict:
         with self.db.connection() as conn:

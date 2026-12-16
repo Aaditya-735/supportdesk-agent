@@ -38,15 +38,17 @@ def test_tool_call_then_final_answer(tools):
     assert second_call_messages[-1]["result"]["status"] == "shipped"
 
 
-def test_full_booking_flow_changes_the_database(tools):
+def test_booking_request_does_not_book_anything(tools):
     agent, _ = make_agent(tools, [
         call("check_availability", date="2026-12-15"),
-        call("book_appointment", customer_name="Aaditya Gupta", date="2026-12-15", time="11:00", reason="Product demo"),
-        say("Booked for 11:00 tomorrow. Your appointment ID is 1."),
+        call("request_booking", customer_name="Aaditya Gupta", date="2026-12-15", time="11:00", reason="Product demo"),
+        say("I've prepared the booking. Press Confirm to finish."),
     ])
-    r = agent.run("s1", "book me tomorrow at 11 for a product demo, I'm Aaditya Gupta, yes confirm")
-    assert [t["name"] for t in r.tool_calls] == ["check_availability", "book_appointment"]
-    assert "11:00" not in tools.execute("check_availability", {"date": "2026-12-15"})["free_slots"]
+    r = agent.run("s1", "book me tomorrow at 11 for a product demo, I'm Aaditya Gupta")
+    assert [t["name"] for t in r.tool_calls] == ["check_availability", "request_booking"]
+    assert r.tool_calls[1]["result"]["pending"] is True
+    # The slot is still free: the model alone cannot book.
+    assert "11:00" in tools.execute("check_availability", {"date": "2026-12-15"})["free_slots"]
 
 
 def test_tool_error_goes_back_to_model_which_can_recover(tools):

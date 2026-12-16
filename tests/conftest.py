@@ -53,3 +53,11 @@ def say(text):
 
 def call(name, **args):
     return LLMReply(tool_calls=[ToolCall(name=name, args=args)])
+
+
+def book(tools, args, session_id="test-session"):
+    """Complete a booking the way a real customer does: request, then confirm."""
+    requested = tools.execute("request_booking", args, session_id=session_id)
+    if not requested["ok"]:
+        return requested
+    return tools.confirm_booking(session_id, requested["token"])
