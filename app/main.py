@@ -35,6 +35,17 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     tool_calls: list[dict]
+    pending: dict | None = None   # a booking waiting for the customer's Confirm click
+
+
+class ConfirmRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=100)
+    token: str = Field(min_length=1, max_length=64)
+
+
+class ConfirmResponse(BaseModel):
+    ok: bool
+    message: str
 
 
 @app.get("/health")
@@ -51,7 +62,26 @@ def chat(request: ChatRequest, agent: Agent = Depends(get_agent)):
     except Exception:
         logger.exception("Unhandled agent error")
         raise HTTPException(status_code=500, detail="Internal error")
-    return ChatResponse(reply=result.reply, tool_calls=result.tool_calls)
+    pending = next(
+        (c["result"] for c in reversed(result.tool_calls)
+         if c["name"] == "request_booking" and c["result"].get("ok")),
+        None,
+    )
+    return ChatResponse(reply=result.reply, tool_calls=result.tool_calls, pending=pending)
+
+
+@app.post("/confirm", response_model=ConfirmResponse)
+def confirm(request: ConfirmRequest, agent: Agent = Depends(get_agent)):
+    """The only code path that can create a booking. It is called by the
+    customer's Confirm button, never by the model."""
+    result = agent.tools.confirm_booking(request.session_id, request.token)
+    if result["ok"]:
+        message = (f"Confirmed! Appointment {result['appointment_id']} for "
+                   f"{result['customer_name']} on {result['date']} at {result['time']}.")
+        agent.remember_exchange(request.session_id, "I pressed the Confirm button.", message)
+    else:
+        message = result["message"]
+    return ConfirmResponse(ok=result["ok"], message=message)
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
