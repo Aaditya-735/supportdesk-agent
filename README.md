@@ -101,3 +101,6 @@ and the HTTP API.
 - Order lookup uses email as proof of identity, which is fine for a demo but not for real
   customer data. Real systems use logged-in accounts.
 - No streaming responses and no evaluation set with a real model yet.
+
+
+Booking confirmation is now enforced in code (request, then a customer-triggered /confirm)
